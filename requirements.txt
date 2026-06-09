@@ -1,0 +1,6 @@
+# Desktop GUI (abi3 wheels; works on Python 3.10–3.14)
+PySide6>=6.10.0
+
+# Backend
+bcrypt==4.1.3
+PyMySQL==1.1.1
