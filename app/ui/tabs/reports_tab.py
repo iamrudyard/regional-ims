@@ -51,6 +51,7 @@ class _DateRangeReport(QWidget):
         outer.addLayout(toolbar)
 
         self.table = DataTable(columns)
+        self.table.set_empty_message("No report rows for the selected date range.")
         outer.addWidget(self.table)
 
         self.refresh()
@@ -78,6 +79,7 @@ class _SnapshotReport(QWidget):
         outer.addLayout(toolbar)
 
         self.table = DataTable(columns)
+        self.table.set_empty_message("No report rows found.")
         outer.addWidget(self.table)
 
         self.refresh()

@@ -12,6 +12,7 @@ from app.services._helpers import (
     normalize,
     normalize_type,
     receive_values,
+    strip_invoice,
     supply_stock_no,
     today_iso,
     whole,
@@ -65,6 +66,41 @@ def target_table(item_type: str | None, source_type: str | None) -> str:
     raise ApiError(400, f"Unsupported PO item Type '{source_type or ''}'")
 
 
+def assert_serials_unused(conn, serials: list[str]) -> None:
+    """Reject serial numbers that already exist on any property record."""
+    clean = sorted({(s or "").strip().lower() for s in serials if (s or "").strip()})
+    if not clean:
+        return
+    placeholders = ", ".join(["%s"] * len(clean))
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT DISTINCT serial_no FROM tbl_property WHERE LOWER(TRIM(serial_no)) IN ({placeholders})",
+            clean,
+        )
+        existing = [row["serial_no"] for row in cur.fetchall()]
+    if existing:
+        raise ApiError(
+            409,
+            "These serial numbers are already recorded on existing property: " + ", ".join(sorted(existing)),
+        )
+
+
+def batch_serials(rows: list[dict[str, Any]], set_items_by_name: dict[str, list[dict[str, Any]]]) -> list[str]:
+    serials: list[str] = []
+    for row in rows:
+        for st in row.get("sets") or []:
+            serials.append(st.get("serialNo") or st.get("serial") or "")
+            for comp in st.get("components") or []:
+                serials.append(comp.get("serialNo") or comp.get("serial") or "")
+        if not row.get("sets"):
+            components = row.get("setComponents") or set_items_by_name.get((row.get("itemName") or "").strip().lower()) or []
+            for comp in components:
+                serials.append(comp.get("serialNo") or "")
+        for serial in row.get("serialNumbers") or []:
+            serials.append(serial or "")
+    return [s for s in serials if s.strip()]
+
+
 def insert_receive_log(conn, data: dict[str, Any]) -> int:
     values = receive_values(data)
     return execute_in(
@@ -108,11 +144,12 @@ def create_supply_batch(data: dict[str, Any], user_id: int) -> dict[str, Any]:
         raise ApiError(400, "At least one incoming item row is required.")
 
     with transaction() as conn:
-        po_id = resolve_po_id(effective_po_no, conn)
+        supplier_name = (data.get("supplierName") or "").strip() or None
+        po_id = resolve_po_id(effective_po_no, conn, supplier_name)
         if not po_id:
             raise ApiError(400, f"PO No '{effective_po_no}' was not found in tbl_po_number.")
-        header = po_header(effective_po_no, conn)
-        supplier_id = data.get("supplierId") or resolve_supplier_id(data.get("supplierName") or (header or {}).get("supplier_name"))
+        header = po_header(effective_po_no, conn, supplier_name)
+        supplier_id = data.get("supplierId") or resolve_supplier_id(supplier_name or (header or {}).get("supplier_name"))
         date_value = data.get("dateReceived") or today_iso()
         created_supplies = []
         created_properties = []
@@ -125,6 +162,7 @@ def create_supply_batch(data: dict[str, Any], user_id: int) -> dict[str, Any]:
             ]
             for item in data.get("items", [])
         }
+        assert_serials_unused(conn, batch_serials(rows, set_items_by_name))
 
         for row in rows:
             target = target_table(row.get("itemType"), row.get("sourceType"))
@@ -173,6 +211,68 @@ def create_supply_batch(data: dict[str, Any], user_id: int) -> dict[str, Any]:
             )
 
             if target == "property":
+                sets = row.get("sets")
+                if sets:
+                    if len(sets) != values["qtyReceived"]:
+                        raise ApiError(400, f"Configured set count for '{row['itemName']}' must match Qty Received ({values['qtyReceived']}).")
+                    for set_index, st in enumerate(sets, start=1):
+                        set_serial = (st.get("serialNo") or st.get("serial") or "").strip() or None
+                        if set_serial:
+                            key = set_serial.lower()
+                            if key in used_serials:
+                                raise ApiError(400, f"Duplicate serial number detected for '{row['itemName']}': '{set_serial}'.")
+                            used_serials.add(key)
+                        parent = insert_property_record(
+                            conn,
+                            {
+                                "receiveLogId": log_id,
+                                "propertyNoSeed": property_seed,
+                                "itemName": row["itemName"],
+                                "categoryId": category_id,
+                                "description": f"Set {set_index} of {row['itemName']}",
+                                "qty": 1,
+                                "unit": values["unit"],
+                                "unitCost": values["unitPrice"],
+                                "serialNo": set_serial,
+                                "dateReceived": date_value,
+                                "invoiceNo": data.get("invoiceNo"),
+                                "poId": po_id,
+                            },
+                        )
+                        property_seed += 1
+                        created_properties.append({"property_id": parent["propertyId"], "property_no": parent["propertyNo"], "item_name": row["itemName"], "qty": 1})
+                        insert_property_movement(conn, {"propertyId": parent["propertyId"], "transactionType": "RECEIVED", "referenceType": "PO", "referenceNo": effective_po_no, "newCondition": "Serviceable", "newStatus": "Available", "remarks": f"Set {set_index} of {row['itemName']}", "transactionDate": date_value, "createdBy": user_id})
+                        for comp in st.get("components", []):
+                            name = (comp.get("name") or comp.get("componentName") or "").strip()
+                            if not name:
+                                raise ApiError(400, f"Missing component name for set {set_index} of '{row['itemName']}'.")
+                            serial = (comp.get("serialNo") or comp.get("serial") or "").strip() or None
+                            if serial:
+                                key = serial.lower()
+                                if key in used_serials:
+                                    raise ApiError(400, f"Duplicate serial number detected for '{row['itemName']}': '{serial}'.")
+                                used_serials.add(key)
+                            child = insert_property_record(
+                                conn,
+                                {
+                                    "receiveLogId": log_id,
+                                    "propertyNoSeed": property_seed,
+                                    "parentPropertyId": parent["propertyId"],
+                                    "itemName": name,
+                                    "categoryId": category_id,
+                                    "description": f"Component of {row['itemName']} (Set {set_index})",
+                                    "qty": 1,
+                                    "unit": "Unit",
+                                    "serialNo": serial,
+                                    "dateReceived": date_value,
+                                    "invoiceNo": data.get("invoiceNo"),
+                                    "poId": po_id,
+                                },
+                            )
+                            property_seed += 1
+                            created_properties.append({"property_id": child["propertyId"], "property_no": child["propertyNo"], "item_name": name, "qty": 1})
+                            insert_property_movement(conn, {"propertyId": child["propertyId"], "parentPropertyId": parent["propertyId"], "transactionType": "RECEIVED", "referenceType": "PO", "referenceNo": effective_po_no, "newCondition": "Serviceable", "newStatus": "Available", "remarks": f"Component of {row['itemName']} (Set {set_index})", "transactionDate": date_value, "createdBy": user_id})
+                    continue
                 components = row.get("setComponents") or set_items_by_name.get(row["itemName"].strip().lower()) or []
                 if components:
                     grouped: dict[int, list[dict[str, Any]]] = {}
@@ -367,6 +467,7 @@ def supply_log_history(log_id: int) -> list[dict[str, Any]]:
             "price": row["price"],
             "po_unit_price": row["po_unit_price"],
             "po_no": enriched["po_no"],
+            "supplier_name": enriched["supplier_name"],
             "invoice_no": enriched["invoice_no"],
             "date_received": row["date_received"],
             "received_by_name": row["received_by_name"],
@@ -381,7 +482,7 @@ def update_supply_log(log_id: int, data: dict[str, Any]) -> dict[str, Any]:
             cur.execute(
                 """
                 SELECT receive_log_id, po_id, item_name, category_id, po_qty, po_unit, conversion_factor,
-                       qty_received, unit, unit_price, po_unit_price, date_received, inventory_type
+                       qty_received, unit, unit_price, po_unit_price, date_received, inventory_type, remarks
                 FROM tbl_supplies_received_logs
                 WHERE receive_log_id = %s
                 LIMIT 1 FOR UPDATE
@@ -466,7 +567,7 @@ def update_supply_log(log_id: int, data: dict[str, Any]) -> dict[str, Any]:
                 po_unit_price = %s, category_id = %s, remarks = %s, updated_at = CURRENT_TIMESTAMP
             WHERE receive_log_id = %s
             """,
-            [next_date, data["itemName"], data["itemName"], next_values["poQty"], next_values["poUnit"], next_values["conversionFactor"], next_qty, next_values["unit"], next_values["unitPrice"], next_values["poUnitPrice"], next_category, invoice_remarks(data.get("invoiceNo")), log_id],
+            [next_date, data["itemName"], data["itemName"], next_values["poQty"], next_values["poUnit"], next_values["conversionFactor"], next_qty, next_values["unit"], next_values["unitPrice"], next_values["poUnitPrice"], next_category, invoice_remarks(data.get("invoiceNo"), strip_invoice(current.get("remarks"))), log_id],
         )
     return {"log_id": log_id}
 

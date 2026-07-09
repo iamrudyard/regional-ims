@@ -42,7 +42,7 @@ from app.services.properties import (
     update_incoming_property,
     update_property,
 )
-from app.services.purchase_orders import purchase_order
+from app.services.purchase_orders import po_suppliers, purchase_order
 from app.services.reports import report_par, report_ptr, report_ris
 from app.services.requisitions import (
     create_ptr,
@@ -70,7 +70,7 @@ __all__ = [
     # supplies
     "supplies", "create_supply", "update_supply", "delete_supply",
     # purchase orders
-    "purchase_order",
+    "purchase_order", "po_suppliers",
     # incoming
     "create_supply_batch", "supply_logs", "supply_log_history",
     "update_supply_log", "delete_supply_log",

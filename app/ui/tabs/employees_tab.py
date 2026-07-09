@@ -46,6 +46,7 @@ class EmployeesTab(QWidget):
             ("position", "Position", 180),
             ("status", "Status", 100),
         ])
+        self.table.set_empty_message("No employees found.")
         outer.addWidget(self.table)
 
         refresh = QPushButton("Refresh")

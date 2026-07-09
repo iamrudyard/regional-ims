@@ -135,7 +135,7 @@ def build_stylesheet() -> str:
         font-weight: 400;
     }}
 
-    QTableView {{
+    QTableView, QTreeView {{
         background-color: {p['surface']};
         alternate-background-color: {p['row_odd']};
         border: 1px solid {p['border']};
@@ -151,7 +151,7 @@ def build_stylesheet() -> str:
         border: none;
         font-weight: 600;
     }}
-    QTableView::item {{ padding: 4px; }}
+    QTableView::item, QTreeView::item {{ padding: 4px; }}
 
     QMenuBar {{ background: {p['surface']}; }}
     QMenuBar::item:selected {{ background: {p['selection']}; }}

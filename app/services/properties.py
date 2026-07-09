@@ -104,7 +104,7 @@ def properties(status: str | None) -> list[dict[str, Any]]:
     return query(
         f"""
         SELECT property_id, property_no AS stock_no, property_no, item_name,
-               custodian AS employee_id, custodian, item_condition, item_status, parent_property_id
+               custodian AS employee_id, custodian, office_id, item_condition, item_status, parent_property_id
         FROM tbl_property
         WHERE {where}
         ORDER BY COALESCE(parent_property_id, property_id) ASC, parent_property_id IS NOT NULL ASC, property_id ASC
@@ -208,5 +208,4 @@ def property_history(prop_id: int) -> list[dict[str, Any]]:
         """,
         [root_id],
     )
-
 

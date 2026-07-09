@@ -51,6 +51,12 @@ def extract_invoice(remarks: str | None) -> str | None:
     return match.group(1).strip() if match else None
 
 
+def strip_invoice(remarks: str | None) -> str | None:
+    """Remove the 'Invoice No: ...' line, keeping any free-text remarks."""
+    cleaned = re.sub(r"(?:^|\n)Invoice No:[^\n]*", "", remarks or "", flags=re.I).strip()
+    return cleaned or None
+
+
 def receive_values(input_data: dict[str, Any]) -> dict[str, Any]:
     conversion_factor = max(1, whole(input_data.get("conversionFactor"), 1))
     po_qty_candidate = whole(input_data.get("poQty"))

@@ -31,6 +31,7 @@ class CategoriesTab(QWidget):
             ("cat_name", "Category Name", 260),
             ("tooltip", "Tooltip", 0),
         ])
+        self.table.set_empty_message("No categories found.")
         outer.addWidget(self.table)
 
         refresh = QPushButton("Refresh")

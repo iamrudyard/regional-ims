@@ -44,7 +44,11 @@ class SuppliesTab(QWidget):
 
         # --- issue via RIS (UX polish: dropdowns instead of raw id entry) ---
         issue = QGroupBox("Issue Selected Supply via RIS")
-        issue_row = QHBoxLayout(issue)
+        issue_layout = QVBoxLayout(issue)
+        self.selected_supply_label = QLabel("Select a supply item to issue.")
+        self.selected_supply_label.setObjectName("Muted")
+        issue_layout.addWidget(self.selected_supply_label)
+        issue_row = QHBoxLayout()
         issue_row.addWidget(QLabel("Employee"))
         self.employee = QComboBox()
         self.employee.setMinimumWidth(200)
@@ -59,11 +63,12 @@ class SuppliesTab(QWidget):
         self.qty.setDecimals(2)
         self.qty.setValue(1)
         issue_row.addWidget(self.qty)
-        submit = QPushButton("Submit RIS")
-        submit.setObjectName("Primary")
-        submit.clicked.connect(self.issue_selected)
-        issue_row.addWidget(submit)
+        self.submit_button = QPushButton("Submit RIS")
+        self.submit_button.setObjectName("Primary")
+        self.submit_button.clicked.connect(self.issue_selected)
+        issue_row.addWidget(self.submit_button)
         issue_row.addStretch(1)
+        issue_layout.addLayout(issue_row)
         outer.addWidget(issue)
 
         # --- table ---
@@ -76,8 +81,11 @@ class SuppliesTab(QWidget):
             ("date_received", "Updated", 170),
         ])
         self.table.set_formatter("price", lambda v: f"{float(v or 0):,.2f}")
+        self.table.set_empty_message("No supplies found.")
+        self.table.selectionModel().currentChanged.connect(self._load_selected_supply)
         outer.addWidget(self.table)
 
+        self.submit_button.setEnabled(False)
         self.load_pickers()
         self.refresh()
 
@@ -103,7 +111,25 @@ class SuppliesTab(QWidget):
 
     def refresh(self) -> None:
         term = self.search.text().strip() or None
-        run_action(self, lambda: services.supplies(term), self.table.set_rows)
+        def success(rows: list[dict[str, Any]]) -> None:
+            self.table.set_rows(rows)
+            self.selected_supply_label.setText("Select a supply item to issue.")
+            self.submit_button.setEnabled(False)
+
+        run_action(self, lambda: services.supplies(term), success)
+
+    def _load_selected_supply(self, *_args: Any) -> None:
+        row = self.table.selected_row()
+        if not row:
+            self.selected_supply_label.setText("Select a supply item to issue.")
+            self.submit_button.setEnabled(False)
+            return
+        qty = row.get("qty") or 0
+        unit = row.get("unit") or ""
+        self.selected_supply_label.setText(
+            f"Issuing: {row.get('stock_no') or ''} - {row.get('item_name') or ''} ({qty} {unit})"
+        )
+        self.submit_button.setEnabled(True)
 
     def issue_selected(self) -> None:
         row = self.table.selected_row()
